@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct LiveBoardJITSetup: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("LCJITEnablerType", store: LCUtils.appGroupUserDefault) private var provider = JITEnablerType.BuiltIn.rawValue
+    @AppStorage("StrataHostJITEnabled", store: LCUtils.appGroupUserDefault) private var hostProcessJIT = true
     @AppStorage("StrataJITDeviceAddress", store: LCUtils.appGroupUserDefault) private var deviceAddress = "10.7.0.1"
     @AppStorage("StrataJITRemotePairPort", store: LCUtils.appGroupUserDefault) private var remotePairPort = "49152"
     @ObservedObject private var session = LiveBoardJITSession.shared
@@ -30,7 +31,12 @@ struct LiveBoardJITSetup: View {
                         }
                         Text("Enable Developer Mode in iPhone Settings. Connect LocalDevVPN and Wi-Fi before using Launch with JIT. The first launch may download a developer disk image.")
                         Label(LCUtils.strataCanDebug() ? "Debugging permission available" : "Re-signing required: debugging permission missing", systemImage: LCUtils.strataCanDebug() ? "checkmark.shield" : "exclamationmark.shield")
-                        Text("Built-in JIT uses a guest process to keep its debugger connection alive. Normal launch requests open that guest full-screen. Keep app extensions when installing Strata. On newer iOS versions, the guest may also need a compatible JIT script in its app settings.").foregroundStyle(.secondary)
+                        Text("Keep app extensions when installing Strata. On newer iOS versions, the guest may also need a compatible JIT script in its app settings.").foregroundStyle(.secondary)
+                    }
+                    Section {
+                        Toggle("Run the game in Strata (JITHelper attaches)", isOn: $hostProcessJIT)
+                    } header: { Text("Host-process JIT") } footer: {
+                        Text(hostProcessJIT ? "The separate JITHelper extension attaches to Strata after the host relaunches. The game remains in-process. If this fails, turn this off to use the existing LiveProcess JIT route." : "Original built-in JIT route: the game runs in a separate LiveProcess extension. Keep app extensions when installing Strata.")
                     }
                     Section("Device connection") {
                         TextField("Device IP (without /32)", text: $deviceAddress)

@@ -940,8 +940,8 @@ int LiveContainerMain(int argc, char *argv[]) {
     }
     // Consume the request before any work: a timeout must return to the launcher,
     // never repeatedly attach or leave the user in a cold-start loop.
-    NSDictionary *hostJITRequest = [lcUserDefaults dictionaryForKey:@"StrataHostJITRequest"];
-    [lcUserDefaults removeObjectForKey:@"StrataHostJITRequest"];
+    NSDictionary *hostJITRequest = [lcUserDefaults dictionaryForKey:@"StrataHostJITLaunch"];
+    [lcUserDefaults removeObjectForKey:@"StrataHostJITLaunch"];
     if (selectedApp && selectedContainer && !isSideStore) {
         NSString *dataFailure = [LCSharedUtils strataAcquireGuestDataLease:selectedContainer];
         if (dataFailure) {
@@ -957,13 +957,17 @@ int LiveContainerMain(int argc, char *argv[]) {
         }
     }
     if (hostJITRequest && !isLiveProcess && !isSideStore && selectedApp) {
-        NSTimeInterval age = NSDate.date.timeIntervalSince1970 - [hostJITRequest[@"created"] doubleValue];
+        NSString *target = hostJITRequest[@"target"];
+        NSString *token = hostJITRequest[@"token"];
+        NSNumber *created = hostJITRequest[@"createdAt"];
         NSString *failure = nil;
-        if (age < 0 || age > 45 || ![hostJITRequest[@"app"] isEqual:selectedApp] || ![hostJITRequest[@"container"] isEqual:selectedContainer]) {
-            failure = @"The HostJIT startup request expired or did not match this guest. Retry from the launcher.";
+        if (![target isKindOfClass:NSString.class] || ![target isEqual:selectedApp] ||
+            ![token isKindOfClass:NSString.class] || ![[NSUUID alloc] initWithUUIDString:token] ||
+            ![created isKindOfClass:NSNumber.class] || !(fabs(NSDate.date.timeIntervalSince1970 - created.doubleValue) <= 120)) {
+            failure = @"Host JIT launch request expired or no longer matches the selected guest. Relaunch from the app library.";
         } else {
             @try { failure = [LCSharedUtils strataAttachHostJIT:hostJITRequest]; }
-            @catch (NSException *exception) { [LCSharedUtils strataStopHostJIT]; failure = @"HostJIT could not start its helper during cold startup. Disable the experiment and use the existing guest-extension JIT path."; }
+            @catch (NSException *exception) { [LCSharedUtils strataStopHostJIT]; failure = @"JITHelper extension is missing or could not start."; }
         }
         if (failure) {
             [LCSharedUtils strataReleaseGuestDataLease];

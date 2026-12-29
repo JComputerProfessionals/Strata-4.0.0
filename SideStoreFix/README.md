@@ -25,6 +25,15 @@ Install it as an update over your existing Strata and choose Keep All Extensions
 - `LiveContainer/Info.plist`: added the background refresh ID that the published app has.
 - `.github/build_github.sh`: accepts a locally built SideStore through `SIDESTORE_IPA`.
   The GitHub workflow does not set it, so it still bundles the unpatched nightly.
+- `JITHelper.appex`: copied unchanged from StrataJIT.ipa (Strata 2.0, revision 25) and used in place of the
+  compiled one.
+- Built-in JIT now follows StrataJIT: the game runs in Strata's own process and JITHelper attaches to it.
+  This was rebuilt from StrataJIT's compiled code, not its original source. It covers the `StrataHostJITEnabled`
+  switch (on by default, in JIT setup), the relaunch request, the 180s wait and the status file.
+  Turning the switch off uses the LiveProcess route. It replaces 4.0's per-app HostJIT experiment, whose Runtime Manager
+  options are removed.
+  Kept from 4.0: the data lock, the VPN "in use" marker, the diagnostics file, and leaving 32-bit apps
+  on the other route.
 - `entitlements/`: copied from the published Strata 4.0 IPA.
 
 The SideStore patches are from livecontainer-sidestore-fix 1.0.1; retry rules ported from BariStore (MIT).

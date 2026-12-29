@@ -44,64 +44,97 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
     return nil;
 }
 
-+ (NSString *)strataAttachHostJIT:(NSDictionary *)request {
-    // Cold-start experiment: the debugger lives in JITHelper; the target is this
-    // host PID. Retain the helper for the lifetime of the executing guest.
+// Status record for the host-process JIT route (also mirrored into Strata's diagnostics export).
+static void StrataWriteHostJITStatus(NSURL *group, NSString *stage, NSString *message, int pid) {
+    NSNumber *now = @(NSDate.date.timeIntervalSince1970);
+    NSDictionary *files = @{
+        @"Library/StrataHostJIT/last-status.json": @{@"schema":@1,@"mode":@"inProcess",@"targetPID":@(pid),@"stage":stage ?: @"unknown",@"message":message ?: @"",@"timestamp":now},
+        @"Library/StrataDiagnostics/host-jit.json": @{@"schema":@1,@"pid":@(pid),@"executionMode":@"inProcess",@"codeSigningDebugged":@([stage isEqual:@"attached"] || [stage isEqual:@"completed"]),@"message":message ?: @"",@"sampledAt":now}
+    };
+    [files enumerateKeysAndObjectsUsingBlock:^(NSString *path, NSDictionary *object, BOOL *stop) {
+        NSURL *file = [group URLByAppendingPathComponent:path];
+        [NSFileManager.defaultManager createDirectoryAtURL:file.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        [[NSJSONSerialization dataWithJSONObject:object options:0 error:nil] writeToURL:file options:NSDataWritingAtomic error:nil];
+    }];
+}
 
-    if (@available(iOS 17.4, *)) {
-        void *task = SecTaskCreateFromSelf(NULL);
-        CFTypeRef flag = task ? SecTaskCopyValueForEntitlement(task, CFSTR("get-task-allow"), NULL) : NULL;
-        BOOL permitted = flag && CFEqual(flag, kCFBooleanTrue);
-        if (flag) CFRelease(flag); if (task) CFRelease(task);
-        if (!permitted) return @"HostJIT requires get-task-allow on Strata. Use the existing guest-extension JIT path.";
-        NSURL *root = self.appGroupPath;
-        NSString *home = NSProcessInfo.processInfo.environment[@"LC_HOME_PATH"] ?: NSHomeDirectory();
-        NSURL *pairingURL = [NSURL fileURLWithPath:[home stringByAppendingPathComponent:@"Documents/StrataJIT/pairingFile.plist"]];
-        NSData *pairing = [NSData dataWithContentsOfURL:pairingURL];
-        if (!root || !pairing.length || pairing.length >= 2000000) return @"Import a pairing file and prepare the device before testing HostJIT.";
-        NSUserDefaults *preferences = [[NSUserDefaults alloc] initWithSuiteName:self.appGroupID];
-        NSString *address = [[preferences stringForKey:@"StrataJITDeviceAddress"] ?: @"10.7.0.1" componentsSeparatedByString:@"/"][0];
-        NSInteger port = ([preferences stringForKey:@"StrataJITRemotePairPort"] ?: @"49152").integerValue;
-        NSString *token = NSUUID.UUID.UUIDString;
-        NSURL *statusURL = [root URLByAppendingPathComponent:[NSString stringWithFormat:@"Library/StrataJIT/%@.json", token]];
-        NSURL *diagnosticURL = [root URLByAppendingPathComponent:@"Library/StrataDiagnostics/host-jit.json"];
-        void (^record)(NSString *, BOOL) = ^(NSString *message, BOOL attached) {
-            [NSFileManager.defaultManager createDirectoryAtURL:diagnosticURL.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-            struct kinfo_proc process = {0}; size_t processSize = sizeof(process); int mib[] = {CTL_KERN,KERN_PROC,KERN_PROC_PID,getpid()};
-            BOOL tracing = sysctl(mib, 4, &process, &processSize, NULL, 0) == 0 && (process.kp_proc.p_flag & P_TRACED);
-            NSDictionary *object = @{@"schema":@1,@"pid":@(getpid()),@"executionMode":@"inProcess",@"debuggerAttached":@(tracing),@"codeSigningDebugged":@(attached),@"JITVerified":@NO,@"message":message,@"sampledAt":@(NSDate.date.timeIntervalSince1970)};
-            [[NSJSONSerialization dataWithJSONObject:object options:0 error:nil] writeToURL:diagnosticURL options:NSDataWritingAtomic error:nil];
-        };
-        NSError *error = nil;
-        strataHostHelper = [NSExtension extensionWithIdentifier:[lcMainBundle.bundleIdentifier stringByAppendingString:@".JITHelper"] error:&error];
-        if (!strataHostHelper) { record(@"JIT helper unavailable.", NO); return @"HostJIT helper unavailable. Keep all app extensions when signing."; }
-        NSExtensionItem *item = [NSExtensionItem new];
-        item.userInfo = @{@"strataJIT":@YES,@"group":self.appGroupID,@"operation":@"enable",@"token":token,@"pid":@(getpid()),@"pairing":pairing,@"script":request[@"script"] ?: @"",@"deviceAddress":address,@"remotePairPort":@(port)};
-        [preferences setInteger:getpid() forKey:@"StrataJITVPNOwnerPID"];
-        [preferences setDouble:NSDate.date.timeIntervalSince1970 + 30 forKey:@"StrataJITVPNActiveUntil"];
-        [strataHostHelper beginExtensionRequestWithInputItems:@[item] completion:^(NSUUID *requestID) {}];
-        record(@"Waiting for debugger on the cold-start host process.", NO);
-        NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 12;
-        NSString *failure = @"HostJIT attachment timed out. Prepare the device with LocalDevVPN connected, then retry or disable HostJIT for this guest.";
-        while (NSProcessInfo.processInfo.systemUptime < deadline) {
-            unsigned int codeFlags = 0;
-            if (csops(getpid(), 0, &codeFlags, sizeof(codeFlags)) == 0 && (codeFlags & CS_DEBUGGED)) {
-                record(@"Host marked debugged; entering guest runtime. JIT execution still requires verification.", YES);
-                return nil;
-            }
-            NSData *data = [NSData dataWithContentsOfURL:statusURL];
-            NSDictionary *status = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-            if ([status isKindOfClass:NSDictionary.class] && [status[@"done"] boolValue] && ![status[@"success"] boolValue]) { failure = @"HostJIT helper failed. Inspect the latest host-JIT diagnostic and use the existing JIT path."; break; }
-            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
-            [NSThread sleepForTimeInterval:0.01];
-        }
-        [strataHostHelper _kill:0]; strataHostHelper = nil;
-        [preferences removeObjectForKey:@"StrataJITVPNOwnerPID"];
-        [preferences removeObjectForKey:@"StrataJITVPNActiveUntil"];
-        record(failure, NO);
-        return failure;
+static NSDictionary *StrataReadJITStatus(NSURL *url) {
+    NSData *data = [NSData dataWithContentsOfURL:url];
+    id object = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    return [object isKindOfClass:NSDictionary.class] ? object : nil;
+}
+
+// Host-process JIT: the guest runs in Strata's own process and the separate JITHelper
+// extension attaches the debugger to it. Behaviour follows StrataJIT.ipa.
++ (NSString *)strataAttachHostJIT:(NSDictionary *)request {
+    NSURL *root = self.appGroupID ? self.appGroupPath : nil;
+    if (!root) return @"Host JIT cannot access the signed app group.";
+    int pid = getpid();
+    NSString *token = request[@"token"];
+    NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    NSData *pairing = [NSData dataWithContentsOfURL:[documents URLByAppendingPathComponent:@"StrataJIT/pairingFile.plist"]];
+    if (!pairing.length || pairing.length >= 2000000) {
+        StrataWriteHostJITStatus(root, @"failed", @"Import the remote pairing record in JIT setup first.", pid);
+        return @"Host JIT needs a valid imported remote pairing record.";
     }
-    return @"HostJIT requires iOS 17.4 or later.";
+    NSUserDefaults *preferences = [[NSUserDefaults alloc] initWithSuiteName:self.appGroupID];
+    NSString *address = [preferences stringForKey:@"StrataJITDeviceAddress"] ?: @"10.7.0.1";
+    NSInteger port = ([preferences stringForKey:@"StrataJITRemotePairPort"] ?: @"49152").integerValue;
+    if (port < 1 || port > 65535) return @"Invalid JIT remote pairing port.";
+    NSString *script = [request[@"script"] isKindOfClass:NSString.class] ? request[@"script"] : @"";
+    if (!NSClassFromString(@"NSExtension") || !NSClassFromString(@"NSExtensionItem")) return @"The JIT extension API is unavailable in this process.";
+    NSError *error = nil;
+    strataHostHelper = [NSClassFromString(@"NSExtension") extensionWithIdentifier:[lcMainBundle.bundleIdentifier stringByAppendingString:@".JITHelper"] error:&error];
+    if (!strataHostHelper) return error.localizedDescription ?: @"JITHelper extension is missing or could not start.";
+    NSExtensionItem *item = [NSClassFromString(@"NSExtensionItem") new];
+    item.userInfo = @{@"strataJIT":@YES,@"group":self.appGroupID,@"operation":@"enable",@"token":token,@"pid":@(pid),@"pairing":pairing,@"script":script,@"deviceAddress":address,@"remotePairPort":@(port)};
+    // Strata 4.0 addition: stops the automatic VPN disconnect from cutting the attach short.
+    [preferences setInteger:pid forKey:@"StrataJITVPNOwnerPID"];
+    [preferences setDouble:NSDate.date.timeIntervalSince1970 + 180 forKey:@"StrataJITVPNActiveUntil"];
+    StrataWriteHostJITStatus(root, @"starting", @"Launching separate helper for the relaunched host PID.", pid);
+    [strataHostHelper beginExtensionRequestWithInputItems:@[item] completion:^(NSUUID *requestID) {}];
+
+    NSURL *statusURL = [root URLByAppendingPathComponent:[NSString stringWithFormat:@"Library/StrataJIT/%@.json", token]];
+    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 180;
+    NSString *lastMessage = nil;
+    while (NSProcessInfo.processInfo.systemUptime < deadline) {
+        unsigned int codeFlags = 0;
+        if (csops(pid, 0, &codeFlags, sizeof(codeFlags)) == 0 && (codeFlags & CS_DEBUGGED)) {
+            StrataWriteHostJITStatus(root, @"attached", @"Debugger attached to host PID; entering guest in-process.", pid);
+            // The helper stays alive; keep recording its progress while the guest runs.
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                for (int i = 0; i < 1440; i++) {
+                    NSDictionary *status = StrataReadJITStatus(statusURL);
+                    if ([status[@"done"] boolValue]) {
+                        StrataWriteHostJITStatus(root, [status[@"success"] boolValue] ? @"completed" : @"failed", status[@"message"] ?: @"JIT helper completed.", pid);
+                        break;
+                    }
+                    [NSThread sleepForTimeInterval:0.25];
+                }
+            });
+            return nil;
+        }
+        NSDictionary *status = StrataReadJITStatus(statusURL);
+        NSString *message = [status[@"message"] isKindOfClass:NSString.class] ? status[@"message"] : nil;
+        if (message.length && ![message isEqual:lastMessage]) {
+            lastMessage = message;
+            StrataWriteHostJITStatus(root, @"waiting", message, pid);
+        }
+        if ([status[@"done"] boolValue]) {
+            NSString *failure = message.length ? message : @"JIT helper completed without debugger attachment.";
+            StrataWriteHostJITStatus(root, @"failed", failure, pid);
+            strataHostHelper = nil;
+            [preferences removeObjectForKey:@"StrataJITVPNOwnerPID"];
+            [preferences removeObjectForKey:@"StrataJITVPNActiveUntil"];
+            return failure;
+        }
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, true);
+    }
+    StrataWriteHostJITStatus(root, @"failed", @"Host JIT attachment timed out.", pid);
+    strataHostHelper = nil;
+    [preferences removeObjectForKey:@"StrataJITVPNOwnerPID"];
+    [preferences removeObjectForKey:@"StrataJITVPNActiveUntil"];
+    return @"Host JIT timed out before the debugger attached; use the LiveProcess fallback in JIT settings.";
 }
 
 + (NSString*) teamIdentifier {

@@ -127,6 +127,11 @@ plist_set LSApplicationCategoryType string public.app-category.games
 step "Putting the patched SideStore into Strata"
 scheme=LiveContainer archive_path=archive SIDESTORE_IPA="$SS/SideStore.ipa" bash -e .github/build_github.sh
 
+step "Using the JIT helper from StrataJIT.ipa, unchanged"
+rm -rf Payload/LiveContainer.app/PlugIns/JITHelper.appex
+cp -R "$FIX/JITHelper.appex" Payload/LiveContainer.app/PlugIns/JITHelper.appex
+chmod +x Payload/LiveContainer.app/PlugIns/JITHelper.appex/ShareExtension
+
 step "Signing with placeholder signatures (your sideloader re-signs)"
 P=Payload/LiveContainer.app
 for fw in "$P"/Frameworks/*.framework; do
@@ -135,13 +140,15 @@ for fw in "$P"/Frameworks/*.framework; do
     ldid -S "$fw/$name"
 done
 for lib in "$P"/Frameworks/*.dylib; do ldid -S "$lib"; done
-for ext in LaunchAppExtension LiveProcess ShareExtension JITHelper LiveWidgetExtension; do
+# JITHelper is left out so that it stays byte for byte as copied.
+for ext in LaunchAppExtension LiveProcess ShareExtension LiveWidgetExtension; do
     bin="$($PB -c 'Print :CFBundleExecutable' "$P/PlugIns/$ext.appex/Info.plist")"
     ldid -S"$FIX/entitlements/$ext.plist" "$P/PlugIns/$ext.appex/$bin"
 done
 ldid -S"$FIX/entitlements/LiveContainer.plist" "$P/LiveContainer"
 
 step "Checking and packaging"
+diff -r "$FIX/JITHelper.appex" "$P/PlugIns/JITHelper.appex" || die "The JIT helper was changed."
 grep -aq SignInFailover "$P/Frameworks/SideStoreApp.framework/SideStore" \
     || die "The packed SideStore is not the patched one."
 for need in Frameworks/StrataFrameGen.dylib Frameworks/SideStoreSupport.framework \

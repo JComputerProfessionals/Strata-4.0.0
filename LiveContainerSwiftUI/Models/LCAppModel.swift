@@ -258,9 +258,10 @@ class LCAppModel: ObservableObject, Hashable {
         
         let classicMode = appInfo.defaultClassicMode
         let builtInJIT = LCUtils.appGroupUserDefault.integer(forKey: "LCJITEnablerType") == JITEnablerType.BuiltIn.rawValue && (forceJIT ?? (appInfo.isJITNeeded || appInfo.is32bit))
-        let hostOptions = (LCUtils.appGroupUserDefault.string(forKey: "StrataHostJITApps") ?? "{}").data(using: .utf8).flatMap { try? JSONDecoder().decode([String: Bool].self, from: $0) } ?? [:]
-        let hostKey = "\(uiIsShared ? "shared" : "local"):\(appInfo.relativeBundlePath ?? bundleIdentifier)"
-        let hostJIT = builtInJIT && hostOptions[hostKey] == true && multitask != true && classicMode == 0
+        // StrataJIT route: the game runs in Strata's own process and JITHelper attaches to it.
+        // One switch, on by default. Turning it off uses the LiveProcess JIT route.
+        let hostJIT = builtInJIT && !appInfo.is32bit && classicMode == 0
+            && (LCUtils.appGroupUserDefault.object(forKey: "StrataHostJITEnabled") as? Bool ?? true)
         if builtInJIT && classicMode != 0 {
             throw "Built-in JIT requires normal compatibility mode. Turn off Classic Mode for this app, then retry."
         }
@@ -373,10 +374,10 @@ class LCAppModel: ObservableObject, Hashable {
         jitNeeded = false
 #endif
         if jitNeeded && hostJIT {
-            guard let relative = appInfo.relativeBundlePath, let folder = uiSelectedContainer?.folderName else { throw "HostJIT needs a registered guest and data container." }
-            let hostPairingURL = await LiveBoardBuiltInJIT.pairingURL
-            guard FileManager.default.fileExists(atPath: hostPairingURL.path) else { throw "Import a pairing file and prepare the device before testing HostJIT." }
-            UserDefaults.standard.set(["app": relative, "container": folder, "created": Date().timeIntervalSince1970, "script": resolvedJITScript ?? LCUtils.base64EncodedUniversalJITScript()], forKey: "StrataHostJITRequest")
+            guard #available(iOS 17.4, *) else { throw "Host-process JIT needs iOS 17.4 or later." }
+            guard LCUtils.strataCanDebug() else { throw "Host-process JIT requires get-task-allow in the signed Strata app." }
+            UserDefaults.standard.set(["target": appInfo.relativeBundlePath ?? "", "token": UUID().uuidString, "script": resolvedJITScript ?? "", "createdAt": Date().timeIntervalSince1970] as [String: Any], forKey: "StrataHostJITLaunch")
+            UserDefaults.standard.synchronize()
             LCSharedUtils.launchToGuestApp(withClassicMode: classicMode)
         } else if jitNeeded {
             if multitask, #available(iOS 17.4, *) {

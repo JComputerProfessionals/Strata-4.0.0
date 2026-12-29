@@ -23,13 +23,6 @@ struct StrataRuntimeCenter: View {
                 if let runtime = guests.first(where: { $0.uiIs32bitEmulator }) {
                     NavigationLink("LiveExec32 · Installed") { StrataGuestDetail(app: runtime, launch: launch, manage: manage) }
                 } else { Text("LiveExec32 · prepared on first 32-bit launch").foregroundStyle(.secondary) }
-                NavigationLink("HostJIT-InProcess · Experimental") {
-                    Form {
-                        Section { Text("An opt-in cold-start host attachment is included in Strata 3.0. The supplied IPA's unknown binaries were not merged. Enable the experiment per guest below, prepare the device in JIT setup, then use Launch with JIT.")
-                            Text("The comparison screenshot reports different host and extension memory budgets. It does not demonstrate in-process JIT. JIT permission is process-specific; attaching to a helper does not grant it to the host.") }
-                        Section("Current fallback") { Text("The existing guest-extension path remains the default and is always used for Multitask. Experimental host startup waits at most 12 seconds for debugger attachment, then returns to the launcher on failure. EspressoU/Pong has verified in-process recompiler operation with a reported 6 GiB budget on the test iPhone 15 Pro. Other guests and devices still require testing.") }
-                    }.navigationTitle("HostJIT")
-                }
             }
             Section("Management") {
                 NavigationLink { StrataIdentitySettings() } label: { Label("LocalSigner · Signing Identity", systemImage: "signature") }
@@ -54,14 +47,6 @@ struct StrataGuestDetail: View {
     let manage: (LCAppModel) -> Void
     @State private var authorized = false
     @State private var authError = ""
-    @AppStorage("StrataHostJITApps", store: LCUtils.appGroupUserDefault) private var hostJITApps = "{}"
-    private var hostEnabled: Binding<Bool> {
-        Binding(get: { ((try? JSONDecoder().decode([String: Bool].self, from: Data(hostJITApps.utf8))) ?? [:])[liveBoardAppKey(app)] == true }, set: { value in
-            var options = (try? JSONDecoder().decode([String: Bool].self, from: Data(hostJITApps.utf8))) ?? [:]
-            options[liveBoardAppKey(app)] = value
-            if let data = try? JSONEncoder().encode(options), let text = String(data: data, encoding: .utf8) { hostJITApps = text }
-        })
-    }
     var body: some View {
         Group {
             if !app.uiIsLocked || DataManager.shared.model.isHiddenAppUnlocked || authorized { content }
@@ -84,10 +69,6 @@ struct StrataGuestDetail: View {
                 LabeledContent("Architecture", value: app.uiIs32bit ? "32-bit · LiveExec32" : "64-bit · LiveContainer")
                 Button("Launch") { launch(app) }
                 Button("App settings & launch options") { manage(app) }
-            }
-            Section("Experimental execution") {
-                Toggle("HostJIT-InProcess", isOn: hostEnabled)
-                Text("Applies to Launch with JIT using the built-in provider. Prepare device first with LocalDevVPN connected. Host startup has a 12-second attachment deadline. Disable this to return to guest-extension JIT. Multitask always uses the existing extension path.").font(.caption).foregroundStyle(.secondary)
             }
             Section("Data containers") {
                 ForEach(app.uiContainers, id: \.self) { container in
